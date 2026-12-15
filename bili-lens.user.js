@@ -1,7 +1,7 @@
     // ==UserScript==
     // @name         BiliLens
     // @namespace    https://github.com/FrRay/BiliLens
-    // @version      5.3.5
+    // @version      5.5.2
     // @description  为 B 站视频提供 AI 辅助的摘要生成功能：自动获取字幕，并通过兼容 OpenAI 接口的模型流式输出视频总结。
     // @author       FrRay
     // @match        https://www.bilibili.com/video/*
@@ -53,10 +53,10 @@
         const SUBTITLE_URL_PATTERN = /aisubtitle\.hdslb\.com/i;
         let removeSubtitleRequestHooks = null;
         const SUBTITLE_PREFERENCES = {
-            'ai-zh': 'AI 中文字幕优先',
-            ai: '任意 AI 字幕优先',
-            original: '原始字幕优先',
-            any: '任意可用字幕',
+            'ai-zh': 'AI 中文字幕',
+            ai: '任意 AI 字幕',
+            original: '原始字幕',
+            any: '任意字幕',
         };
 
         // 只在本次字幕获取期间拦截，结束后恢复页面原有请求方法。
@@ -135,7 +135,7 @@
             subtitleBtn.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
             subtitleBtn.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
 
-            // Step 2: 按本地偏好选择字幕；没有命中时始终回退到任意可用字幕。
+            // Step 2: 按本地偏好选择字幕；没有命中时始终回退到任意字幕。
             const findSubtitleLanguageItem = () => {
                 const items = [...document.querySelectorAll('.bpx-player-ctrl-subtitle-language-item[data-lan]')];
                 if (!items.length) return null;
@@ -449,6 +449,24 @@
             GM_setValue(AI_CONFIG_KEYS.subtitlePreference, config.subtitlePreference);
         }
 
+        // ---- 背景模式：节能（默认，无模糊）/ 高斯模糊 ----
+        const BACKGROUND_MODE_KEY = 'background_mode';
+        const BACKGROUND_MODE_BLUR = 'blur';
+        const BACKGROUND_MODE_ECO = 'eco';
+
+        function getBackgroundMode() {
+            return GM_getValue(BACKGROUND_MODE_KEY, BACKGROUND_MODE_ECO) === BACKGROUND_MODE_ECO
+                ? BACKGROUND_MODE_ECO
+                : BACKGROUND_MODE_BLUR;
+        }
+
+        // 节能模式：不启用任何 backdrop-filter（省 GPU），面板改用不透明的 iOS 设置页式浅灰白底。
+        function applyBackgroundMode() {
+            const root = document.getElementById('bsub-panel-root');
+            if (!root) return;
+            root.classList.toggle('bsub-bg-eco', getBackgroundMode() === BACKGROUND_MODE_ECO);
+        }
+
         function isAIConfigured() {
             const c = getAIConfig();
             return !!(c.apiUrl && c.apiKey && c.model);
@@ -525,7 +543,7 @@
                 if (builtinId) {
                     library.active = builtinId;
                 } else if (legacy) {
-                    const item = { id: createPromptId(), name: '我的提示词', prompt: legacy };
+                    const item = { id: createPromptId(), name: '自定义提示词', prompt: legacy };
                     library.custom.push(item);
                     library.active = 'custom:' + item.id;
                 } else {
@@ -847,7 +865,7 @@
             if (!entries.length) {
                 const empty = document.createElement('div');
                 empty.className = 'bsub-history-empty';
-                empty.textContent = '暂无本地总结';
+                empty.textContent = '暂无历史记录';
                 list.appendChild(empty);
                 return;
             }
@@ -874,7 +892,7 @@
                 if (!armed) {
                     armed = true;
                     clearAll.classList.add('armed');
-                    clearAll.textContent = '确认清空？';
+                    clearAll.textContent = '确认清空全部？';
                     armTimer = setTimeout(disarm, 3000);
                     return;
                 }
@@ -884,7 +902,7 @@
                 clearSummaryHistory();
                 if (hadCurrent) clearCurrentSummary();
                 renderSummaryHistory();
-                showToast('已清空本地总结历史');
+                showToast('已清空全部历史记录');
             });
             toolbar.append(count, clearAll);
             list.appendChild(toolbar);
@@ -917,8 +935,8 @@
                 const remove = document.createElement('button');
                 remove.type = 'button';
                 remove.className = 'bsub-history-remove';
-                remove.title = '删除这条总结';
-                remove.setAttribute('aria-label', '删除这条总结');
+                remove.title = '删除这条历史记录';
+                remove.setAttribute('aria-label', '删除这条历史记录');
                 remove.textContent = '×';
                 remove.addEventListener('click', event => {
                     event.preventDefault();
@@ -926,7 +944,7 @@
                     if (!removeSummaryFromHistory(entry.videoKey)) return;
                     if (entry.videoKey === getCurrentVideoKey()) clearCurrentSummary();
                     renderSummaryHistory();
-                    showToast('已删除这条本地总结');
+                    showToast('已删除这条历史记录');
                 });
 
                 item.append(link, remove);
@@ -1004,7 +1022,7 @@
             setSummaryActionsVisible(true);
             updateUI();
             const statusText = document.getElementById('bsub-status-text');
-            statusText.textContent = '已恢复本地总结';
+            statusText.textContent = '已恢复历史总结';
             statusText.style.color = '#34c759';
             return true;
         }
@@ -1173,7 +1191,7 @@
         }
 
         // 字幕还没拦截到时的统一入口：先试直连字幕 API，失败再回退「模拟点击 + 拦截」的老路。
-        // 「恢复本地总结」「切换视频后重新生成」都走这里，否则只会得到一句“没有字幕数据”。
+        // 「恢复本地总结」「切换视频后重新生成」都走这里，否则只会得到一句“暂无字幕”。
         function captureSubtitlesThenSummarize() {
             if (STATE.isGenerating || STATE.isFetchingSubtitle) return true;
 
@@ -1214,7 +1232,7 @@
                 STATE.isFetchingSubtitle = false;
                 STATE.subtitleFetchFailed = true;
                 updateUI();
-                showToast('没能打开字幕菜单，请确认该视频提供字幕');
+                showToast('无法打开字幕菜单，请确认该视频有字幕');
                 return false;
             }
 
@@ -1240,7 +1258,7 @@
                 STATE.isFetchingSubtitle = false;
                 STATE.subtitleFetchFailed = true;
                 updateUI();
-                showToast('获取字幕超时，请确认该视频提供字幕');
+                showToast('获取字幕超时，请确认该视频有字幕');
             }, 15000);
             return true;
         }
@@ -1250,13 +1268,13 @@
 
             const json = getFirstSubtitle();
             if (!json) {
-                showToast('没有字幕数据');
+                showToast('暂无字幕');
                 return;
             }
 
             const config = getAIConfig();
             if (!isAIConfigured()) {
-                showToast('请先配置 AI 参数');
+                showToast('请先完成设置');
                 openSettings();
                 return;
             }
@@ -1282,7 +1300,7 @@
             showSummaryPanel(panel);
             // 生成开始时把视口固定在开头；之后流式更新也不改 scrollTop，滚动完全由用户控制
             contentEl.scrollTop = 0;
-            statusEl.textContent = '生成中…';
+            statusEl.textContent = '正在生成…';
             statusEl.style.color = '#86868b';
             setSummaryActionsVisible(false);
             refreshBtn?.classList.add('spinning');
@@ -1331,7 +1349,7 @@
                 if (STATE.summaryRequest?.id === requestId && getCurrentVideoKey() === summaryVideoKey) {
                     STATE.lastSummaryMd = fullText;
                     renderSummary(fullText);
-                    statusEl.textContent = '完成';
+                    statusEl.textContent = '已完成';
                     statusEl.style.color = '#34c759';
                     setSummaryActionsVisible(true);
                 }
@@ -1349,21 +1367,21 @@
                 if (fullText.trim()) {
                     STATE.lastSummaryMd = fullText;
                     renderSummary(fullText);
-                    statusEl.textContent = '生成中断，已保留当前内容';
+                    statusEl.textContent = '已停止生成，已保留当前内容';
                     statusEl.style.color = '#ff9500';
                     setSummaryActionsVisible(true);
                 } else if (previousSummary) {
                     STATE.lastSummaryMd = previousSummary;
                     contentEl.innerHTML = renderMarkdown(previousSummary);
-                    statusEl.textContent = '生成失败，已保留原总结';
+                    statusEl.textContent = '生成失败，已保留上次的总结';
                     statusEl.style.color = '#ff9500';
                     setSummaryActionsVisible(true);
                 } else {
                     const message = timedOut || controller.signal.aborted
-                        ? '请求超时'
+                        ? '请求超时，请重试'
                         : (error?.message || '未知错误');
                     contentEl.innerHTML = '<span style="color:#ff3b30;">' + escapeForHtml(message) + '</span>';
-                    statusEl.textContent = '失败';
+                    statusEl.textContent = '生成失败';
                     statusEl.style.color = '#ff3b30';
                 }
             } finally {
@@ -1423,7 +1441,7 @@
         }
 
         // ============================================================
-        // 逐句字幕视图 — 可点击跳转，并跟随播放高亮当前行
+        // 逐句字幕视图 — 可点击跳转，并自动滚动高亮当前行
         // ============================================================
 
         function getSubtitleLines() {
@@ -1451,7 +1469,7 @@
             if (!lines.length) {
                 const empty = document.createElement('div');
                 empty.className = 'bsub-history-empty';
-                empty.textContent = '没有可用的字幕数据';
+                empty.textContent = '暂无字幕';
                 list.appendChild(empty);
                 return;
             }
@@ -1535,7 +1553,7 @@
             const button = document.getElementById('bsub-lines-follow');
             if (!button) return;
             button.setAttribute('aria-pressed', String(STATE.subtitleFollow));
-            button.textContent = STATE.subtitleFollow ? '跟随播放' : '已暂停跟随';
+            button.textContent = STATE.subtitleFollow ? '自动滚动' : '已暂停自动滚动';
         }
 
         function setPanelView(view) {
@@ -2494,6 +2512,33 @@
                             background: rgba(255, 107, 98, 0.16);
                         }
                     }
+
+                    /* ---------- 节能背景：无模糊，旧 iOS 设置页式的浅灰白底 ---------- */
+                    #bsub-panel-root.bsub-bg-eco #bsub-panel,
+                    #bsub-panel-root.bsub-bg-eco #bsub-settings-dialog {
+                        background: #f2f2f7;
+                        background-image: linear-gradient(180deg, #f7f7fa 0%, #f2f2f7 100%);
+                        backdrop-filter: none;
+                        -webkit-backdrop-filter: none;
+                        border-color: rgba(60, 60, 67, 0.16);
+                        box-shadow: 0 12px 40px rgba(0, 0, 0, 0.14), 0 2px 8px rgba(0, 0, 0, 0.05);
+                    }
+                    #bsub-panel-root.bsub-bg-eco #bsub-settings-overlay {
+                        backdrop-filter: none;
+                        -webkit-backdrop-filter: none;
+                    }
+                    #bsub-panel-root.bsub-bg-eco #bsub-content { color: #1c1c1e; }
+                    #bsub-panel-root.bsub-bg-eco #bsub-bar { border-bottom-color: rgba(60, 60, 67, 0.16); }
+                    @media (prefers-color-scheme: dark) {
+                        #bsub-panel-root.bsub-bg-eco #bsub-panel,
+                        #bsub-panel-root.bsub-bg-eco #bsub-settings-dialog {
+                            background: #1c1c1e;
+                            background-image: none;
+                            border-color: rgba(255, 255, 255, 0.16);
+                        }
+                        #bsub-panel-root.bsub-bg-eco #bsub-content { color: #f5f5f7; }
+                        #bsub-panel-root.bsub-bg-eco #bsub-bar { border-bottom-color: rgba(255, 255, 255, 0.1); }
+                    }
                 </style>
 
                 <!-- 入口按钮：借用 B 站原生 toolbar 类名，视觉无缝融合 -->
@@ -2501,18 +2546,18 @@
                     <svg width="24" height="24" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" fill="currentColor">
     <path d="M12 2.25C12.32 7.35 13.05 9.05 15.15 10.35C16.5 11.18 18.15 11.7 21.75 12C18.15 12.3 16.5 12.82 15.15 13.65C13.05 14.95 12.32 16.65 12 21.75C11.68 16.65 10.95 14.95 8.85 13.65C7.5 12.82 5.85 12.3 2.25 12C5.85 11.7 7.5 11.18 8.85 10.35C10.95 9.05 11.68 7.35 12 2.25Z"/>
     </svg>
-                    <span class="video-toolbar-item-text">AI总结</span>
+                    <span class="video-toolbar-item-text">AI 总结</span>
                 </div>
 
                 <!-- 总结面板 -->
                 <div id="bsub-panel">
-                    <button class="bsub-resize bsub-resize-left" data-edge="left" type="button" title="拖动调整面板宽度" aria-label="调整左边缘，使用左右方向键"></button>
-                    <button class="bsub-resize bsub-resize-right" data-edge="right" type="button" title="拖动调整面板宽度" aria-label="调整右边缘，使用左右方向键"></button>
-                    <button class="bsub-resize bsub-resize-top" data-edge="top" type="button" title="拖动调整面板高度" aria-label="调整上边缘，使用上下方向键"></button>
-                    <button class="bsub-resize bsub-resize-bottom" data-edge="bottom" type="button" title="拖动调整面板高度" aria-label="调整下边缘，使用上下方向键"></button>
+                    <button class="bsub-resize bsub-resize-left" data-edge="left" type="button" title="拖动调整宽度" aria-label="调整左边缘，使用左右方向键"></button>
+                    <button class="bsub-resize bsub-resize-right" data-edge="right" type="button" title="拖动调整宽度" aria-label="调整右边缘，使用左右方向键"></button>
+                    <button class="bsub-resize bsub-resize-top" data-edge="top" type="button" title="拖动调整高度" aria-label="调整上边缘，使用上下方向键"></button>
+                    <button class="bsub-resize bsub-resize-bottom" data-edge="bottom" type="button" title="拖动调整高度" aria-label="调整下边缘，使用上下方向键"></button>
                     <div id="bsub-bar">
                         <div id="bsub-bar-info">
-                            <button id="bsub-history-btn" type="button" title="本地总结历史" aria-label="本地总结历史" aria-expanded="false" aria-controls="bsub-history">
+                            <button id="bsub-history-btn" type="button" title="历史记录" aria-label="历史记录" aria-expanded="false" aria-controls="bsub-history">
                                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/></svg>
                             </button>
                             <span id="bsub-line-count">—</span>
@@ -2520,7 +2565,7 @@
                             <span id="bsub-status-text">就绪</span>
                         </div>
                         <div id="bsub-bar-actions">
-                            <div id="bsub-subtitles-btn" title="逐句查看字幕" role="button" tabindex="0" aria-label="逐句查看字幕" aria-pressed="false">
+                            <div id="bsub-subtitles-btn" title="字幕" role="button" tabindex="0" aria-label="字幕" aria-pressed="false">
                                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                                     <rect x="3" y="5" width="18" height="14" rx="2"></rect>
                                     <path d="M7 10h10M7 14h6"></path>
@@ -2533,15 +2578,15 @@
                                 </svg>
                             </div>
                             <button id="bsub-copy-btn">复制</button>
-                            <button id="bsub-download-btn">下载</button>
-                            <button id="bsub-clear-btn" title="清除本视频的本地总结">清除</button>
-                            <div id="bsub-gear" title="AI设置">
+                            <button id="bsub-download-btn">导出</button>
+                            <button id="bsub-clear-btn" title="清空本视频总结">清空</button>
+                            <div id="bsub-gear" title="设置">
                                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                                     <circle cx="12" cy="12" r="3"></circle>
                                     <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
                                 </svg>
                             </div>
-                            <div id="bsub-close" title="最小化">
+                            <div id="bsub-close" title="收起" aria-label="收起">
                                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
                                     <line x1="5" y1="12" x2="19" y2="12"></line>
                                 </svg>
@@ -2549,58 +2594,66 @@
                         </div>
                     </div>
                     <div id="bsub-content"></div>
-                    <div id="bsub-lines" aria-label="逐句字幕">
+                    <div id="bsub-lines" aria-label="字幕列表">
                         <div id="bsub-lines-head">
                             <span id="bsub-lines-count">字幕</span>
-                            <button id="bsub-lines-follow" type="button" aria-pressed="true">跟随播放</button>
+                            <button id="bsub-lines-follow" type="button" aria-pressed="true">自动滚动</button>
                         </div>
                         <div id="bsub-lines-list"></div>
                     </div>
-                    <div id="bsub-history" aria-label="本地总结历史"></div>
+                    <div id="bsub-history" aria-label="历史记录"></div>
                 </div>
 
                 <!-- 设置弹窗 -->
                 <div id="bsub-settings-overlay">
                     <div id="bsub-settings-dialog">
-                        <div class="bsub-settings-title">AI 设置</div>
-                        <div class="bsub-settings-desc">密钥仅存储在油猴本地，不会出现在页面中</div>
+                        <div class="bsub-settings-title">设置</div>
+                        <div class="bsub-settings-desc">API 密钥仅保存在本机，不会显示在页面上</div>
                         <div class="bsub-settings-body">
                             <div class="bsub-field">
-                                <label class="bsub-field-label">API URL</label>
+                                <label class="bsub-field-label">API 地址</label>
                                 <input type="text" id="bsub-ai-url" placeholder="https://apihub.agnes-ai.com/v1/chat/completions" />
-                                <div class="bsub-field-hint">默认 Agnes，兼容 OpenAI 格式，末尾带 /chat/completions</div>
+                                <div class="bsub-field-hint">默认 Agnes，兼容 OpenAI 格式（地址以 /chat/completions 结尾）</div>
                             </div>
                             <div class="bsub-field">
-                                <label class="bsub-field-label">API Key</label>
+                                <label class="bsub-field-label">API 密钥</label>
                                 <input type="password" id="bsub-ai-key" placeholder="sk-..." />
-                                <div class="bsub-field-hint">不会出现在页面 DOM 或控制台日志中</div>
+                                <div class="bsub-field-hint">仅保存在本机，不会显示在页面或控制台中</div>
                             </div>
                             <div class="bsub-field">
-                                <label class="bsub-field-label">模型</label>
+                                <label class="bsub-field-label">模型名称</label>
                                 <input type="text" id="bsub-ai-model" placeholder="agnes-2.5-flash" />
-                                <div class="bsub-field-hint">默认 agnes-2.5-flash，也可填写其他兼容模型</div>
+                                <div class="bsub-field-hint">默认 agnes-2.5-flash，可填写其他兼容模型</div>
                             </div>
                             <div class="bsub-field">
-                                <label class="bsub-field-label">字幕优先级</label>
+                                <label class="bsub-field-label">字幕偏好</label>
                                 <select id="bsub-subtitle-preference">
-                                    <option value="ai-zh">AI 中文字幕优先</option>
-                                    <option value="ai">任意 AI 字幕优先</option>
-                                    <option value="original">原始字幕优先</option>
-                                    <option value="any">任意可用字幕</option>
+                                    <option value="ai-zh">AI 中文字幕</option>
+                                    <option value="ai">任意 AI 字幕</option>
+                                    <option value="original">原始字幕</option>
+                                    <option value="any">任意字幕</option>
                                 </select>
-                                <div class="bsub-field-hint">未找到首选语言时，将自动使用其他可用字幕</div>
+                                <div class="bsub-field-hint">没有首选字幕时，自动使用其他可用字幕</div>
                             </div>
                             <div class="bsub-field">
-                                <label class="bsub-field-label" for="bsub-prompt-template">提示词</label>
+                                <label class="bsub-field-label" for="bsub-bg-mode">界面背景</label>
+                                <select id="bsub-bg-mode">
+                                    <option value="blur">高斯模糊</option>
+                                    <option value="eco">节能（无模糊，默认）</option>
+                                </select>
+                                <div class="bsub-field-hint">默认节能：关闭背景模糊以省性能，改用不透明的浅灰白底；需要毛玻璃可切回高斯模糊</div>
+                            </div>
+                            <div class="bsub-field">
+                                <label class="bsub-field-label" for="bsub-prompt-template">总结提示词</label>
                                 <select id="bsub-prompt-template"></select>
-                                <div class="bsub-field-hint">内置模板可改动后保存，也可另存为自己的提示词</div>
-                                <textarea id="bsub-ai-prompt" rows="4" placeholder="输入提示词，字幕内容会自动拼接到末尾"></textarea>
+                                <div class="bsub-field-hint">内置模板可修改后保存，也可另存为自定义提示词</div>
+                                <textarea id="bsub-ai-prompt" rows="4" placeholder="输入总结提示词（字幕内容会自动追加）"></textarea>
                                 <div class="bsub-prompt-tools">
-                                    <button id="bsub-prompt-save-as" type="button">另存为新的提示词</button>
+                                    <button id="bsub-prompt-save-as" type="button">另存为</button>
                                     <button id="bsub-prompt-reset" type="button">恢复默认</button>
                                     <button id="bsub-prompt-delete" type="button">删除</button>
                                 </div>
-                                <div class="bsub-field-hint">只填写提示词部分，字幕文本由脚本自动拼接，无需手动插入；开头总览与小标题 [MM:SS] 的格式要求也由脚本自动追加</div>
+                                <div class="bsub-field-hint">只需填写提示词，字幕文本和格式要求会自动追加</div>
                             </div>
                             <div class="bsub-settings-test">
                                 <button id="bsub-settings-test" type="button">测试连接</button>
@@ -2620,6 +2673,7 @@
             bindUIEvents();
             STATE.uiCreated = true;
             updateUI();
+            applyBackgroundMode();
             restoreSummaryFromHistory();
             // 首次运行就把旧版单条提示词迁移成提示词库，而不是拖到第一次打开设置。
             getPromptLibrary();
@@ -2853,13 +2907,13 @@
             document.getElementById('bsub-download-btn').addEventListener('click', () => {
                 if (!STATE.lastSummaryMd) return;
                 downloadSummaryAsMarkdown();
-                showToast('已下载 Markdown 文件');
+                showToast('已导出 Markdown 文件');
             });
 
             document.getElementById('bsub-clear-btn').addEventListener('click', () => {
                 if (!STATE.lastSummaryMd) return;
                 clearCurrentSummary();
-                showToast('已清除本视频的本地总结');
+                showToast('已清空本视频总结');
             });
 
             document.getElementById('bsub-content').addEventListener('click', (event) => {
@@ -2871,10 +2925,10 @@
                 event.stopPropagation();
                 const seekSeconds = Number(timestamp.dataset.videoTime);
                 if (!Number.isFinite(seekSeconds) || !seekVideoTo(seekSeconds)) {
-                    showToast('未找到视频播放器');
+                    showToast('未找到视频播放器，请确认视频正在播放');
                     return;
                 }
-                showToast(`已跳转至 ${formatTimestamp(seekSeconds)}`);
+                showToast(`已跳转到 ${formatTimestamp(seekSeconds)}`);
             });
 
             // 点击“字幕 xx 行”复制原始字幕文本。
@@ -2892,7 +2946,7 @@
                         lineCountEl.textContent = `字幕 ${getSubtitleLineCount()} 行`;
                     }
                 }, 2000);
-                showToast('字幕已复制');
+                showToast('已复制字幕');
             });
 
             // 设置
@@ -2938,7 +2992,7 @@
                     return;
                 }
                 if (!getSubtitleLines().length) {
-                    showToast('没有字幕数据');
+                    showToast('暂无字幕');
                     return;
                 }
                 setPanelView('lines');
@@ -2958,11 +3012,11 @@
                 const start = Number(row.dataset.start);
                 if (!Number.isFinite(start)) return;
                 if (!seekVideoTo(start)) {
-                    showToast('未找到视频播放器');
+                    showToast('未找到视频播放器，请确认视频正在播放');
                     return;
                 }
                 setActiveSubtitleLine(Number(row.dataset.index));
-                showToast(`已跳转至 ${formatTimestamp(start)}`);
+                showToast(`已跳转到 ${formatTimestamp(start)}`);
             });
 
         }
@@ -3017,7 +3071,7 @@
 
             if (library.custom.length) {
                 const customGroup = document.createElement('optgroup');
-                customGroup.label = '我的提示词';
+                customGroup.label = '自定义提示词';
                 library.custom.forEach(item => {
                     const option = document.createElement('option');
                     option.value = 'custom:' + item.id;
@@ -3083,19 +3137,19 @@
             if (!promptInput) return;
             const library = getPromptLibrary();
             if (library.custom.length >= PROMPT_CUSTOM_LIMIT) {
-                showToast(`最多保存 ${PROMPT_CUSTOM_LIMIT} 条自定义提示词`);
+                showToast(`最多可保存 ${PROMPT_CUSTOM_LIMIT} 条自定义提示词`);
                 return;
             }
             const text = normalizePromptText(promptInput.value) || getActivePromptText();
             if (!text) {
-                showToast('请先填写提示词内容');
+                showToast('请先填写提示词');
                 return;
             }
 
             const entry = resolvePromptEntry(library, library.active);
             let name = null;
             try {
-                name = window.prompt('为这条提示词起个名字', (entry && entry.name) || '我的提示词');
+                name = window.prompt('为这条提示词起个名字', (entry && entry.name) || '自定义提示词');
             } catch (error) {
                 name = '';
             }
@@ -3132,7 +3186,7 @@
             promptInput.value = defaultText;
             renderPromptSelect(current, current.active);
             updatePromptToolsState();
-            showToast(`已恢复「${entry.name}」的默认内容`);
+            showToast(`已恢复「${entry.name}」的默认提示词`);
         }
 
         function deletePromptEntry() {
@@ -3172,6 +3226,7 @@
             document.getElementById('bsub-ai-key').value = c.apiKey;
             document.getElementById('bsub-ai-model').value = c.model;
             document.getElementById('bsub-subtitle-preference').value = SUBTITLE_PREFERENCES[c.subtitlePreference] ? c.subtitlePreference : 'ai-zh';
+            document.getElementById('bsub-bg-mode').value = getBackgroundMode();
             const library = getPromptLibrary();
             const promptEntry = resolvePromptEntry(library, library.active);
             document.getElementById('bsub-ai-prompt').value = promptEntry ? promptEntry.prompt : (c.prompt || DEFAULT_PROMPT);
@@ -3183,6 +3238,7 @@
                 testResult.style.color = '#86868b';
             }
             document.getElementById('bsub-settings-overlay').classList.add('visible');
+            applyBackgroundMode();
         }
 
         function closeSettings() {
@@ -3206,14 +3262,14 @@
             };
 
             if (!config.apiUrl || !config.apiKey || !config.model) {
-                setResult('请先填写 API URL、API Key 与模型', '#ff9500');
+                setResult('请先填写 API 地址、API 密钥和模型名称', '#ff9500');
                 return;
             }
 
             const controller = new AbortController();
             const timeoutId = setTimeout(() => controller.abort(), 20000);
             button.disabled = true;
-            button.textContent = '测试中…';
+            button.textContent = '正在测试…';
             setResult('正在连接…', '#86868b');
             try {
                 const text = await requestAISummary(config, {
@@ -3222,10 +3278,10 @@
                     max_tokens: 8,
                     stream: true,
                 }, controller.signal, () => {});
-                setResult(text ? '连接成功，模型可以正常返回内容' : '连接成功，但模型没有返回内容', text ? '#34c759' : '#ff9500');
+                setResult(text ? '连接成功，模型响应正常' : '连接成功，但模型没有返回内容', text ? '#34c759' : '#ff9500');
             } catch (error) {
                 if (error?.name === 'AbortError') {
-                    setResult('连接超时（20 秒内没有响应）', '#ff3b30');
+                    setResult('连接超时（20 秒无响应）', '#ff3b30');
                 } else if (error?.message === '模型未返回总结内容') {
                     setResult('连接成功，但模型没有返回内容', '#ff9500');
                 } else {
@@ -3249,10 +3305,13 @@
                 prompt: getActivePromptText() || DEFAULT_PROMPT,
                 subtitlePreference: document.getElementById('bsub-subtitle-preference').value,
             });
+            const backgroundMode = document.getElementById('bsub-bg-mode').value === BACKGROUND_MODE_ECO ? BACKGROUND_MODE_ECO : BACKGROUND_MODE_BLUR;
+            GM_setValue(BACKGROUND_MODE_KEY, backgroundMode);
             document.getElementById('bsub-ai-url').value = apiUrl;
             closeSettings();
+            applyBackgroundMode();
             const looksComplete = !apiUrl || /completions$/i.test(apiUrl);
-            showToast(looksComplete ? '已保存' : '已保存，但 API URL 通常以 /chat/completions 结尾');
+            showToast(looksComplete ? '已保存' : '已保存（API 地址通常以 /chat/completions 结尾）');
             updateUI();
         }
 
@@ -3269,17 +3328,17 @@
 
             if (STATE.isGenerating) {
                 dot.className = baseClass + ' generating';
-                dot.title = '点击收起面板';
+                dot.title = '收起';
                 return;
             }
 
             if (STATE.isFetchingSubtitle) {
                 dot.className = baseClass + ' generating';
                 dot.title = '正在获取字幕';
-                lineCountEl.textContent = '获取字幕中…';
+                lineCountEl.textContent = '正在获取字幕…';
                 lineCountEl.classList.remove('copyable');
                 lineCountEl.removeAttribute('title');
-                statusText.textContent = '正在获取';
+                statusText.textContent = '正在获取…';
                 statusText.style.color = '#007aff';
                 return;
             }
@@ -3287,33 +3346,33 @@
             if (STATE.interceptedSubtitles.length > 0) {
                 const lines = getSubtitleLineCount();
                 dot.className = baseClass + ' active';
-                dot.title = '点击进行 AI 总结';
+                dot.title = '开始 AI 总结';
                 lineCountEl.textContent = '字幕 ' + lines + ' 行';
                 lineCountEl.classList.add('copyable');
-                lineCountEl.title = '点击复制字幕';
+                lineCountEl.title = '复制字幕';
 
                 if (!isAIConfigured()) {
-                    statusText.textContent = '需配置 AI';
+                    statusText.textContent = '未完成设置';
                     statusText.style.color = '#ff9500';
                 } else if (!contentEl.textContent) {
-                    statusText.textContent = '点击图标开始';
+                    statusText.textContent = '准备就绪';
                     statusText.style.color = '#86868b';
                 }
             } else if (STATE.lastSummaryMd && !STATE.subtitleFetchFailed) {
                 dot.className = baseClass + ' active';
-                dot.title = '查看已保存的总结';
+                dot.title = '查看上次总结';
                 lineCountEl.textContent = '已保存';
                 lineCountEl.classList.remove('copyable');
                 lineCountEl.removeAttribute('title');
-                statusText.textContent = '本地总结';
+                statusText.textContent = '已保存';
                 statusText.style.color = '#34c759';
             } else {
                 dot.className = baseClass;
-                dot.title = '点击获取字幕并 AI 总结';
-                lineCountEl.textContent = STATE.subtitleFetchFailed ? '获取字幕 0 行' : '—';
+                dot.title = '开始 AI 总结';
+                lineCountEl.textContent = STATE.subtitleFetchFailed ? '暂无字幕' : '—';
                 lineCountEl.classList.remove('copyable');
                 lineCountEl.removeAttribute('title');
-                statusText.textContent = STATE.subtitleFetchFailed ? '未找到字幕' : '点击开始';
+                statusText.textContent = STATE.subtitleFetchFailed ? '未找到字幕' : '开始';
                 statusText.style.color = '#86868b';
             }
         }
@@ -3349,6 +3408,10 @@
                 document.body.appendChild(_toastEl);
             }
             _toastEl.textContent = message;
+            // 节能模式下 toast 也不启用 backdrop-filter，避免漏掉一个 GPU 合成层。
+            const toastBlur = getBackgroundMode() === BACKGROUND_MODE_ECO ? 'none' : 'blur(10px)';
+            _toastEl.style.backdropFilter = toastBlur;
+            _toastEl.style.webkitBackdropFilter = toastBlur;
             // 确保元素可见
             requestAnimationFrame(() => { _toastEl.style.opacity = '1'; });
             // 重置自动隐藏倒计时
