@@ -1,7 +1,7 @@
     // ==UserScript==
     // @name         BiliLens
     // @namespace    https://github.com/FrRay/BiliLens
-    // @version      5.2.1
+    // @version      5.3.5
     // @description  为 B 站视频提供 AI 辅助的摘要生成功能：自动获取字幕，并通过兼容 OpenAI 接口的模型流式输出视频总结。
     // @author       FrRay
     // @match        https://www.bilibili.com/video/*
@@ -11,6 +11,7 @@
     // @grant        GM_setClipboard
     // @grant        GM_getValue
     // @grant        GM_setValue
+    // @grant        unsafeWindow
     // @license      Apache License 2.0
     // ==/UserScript==
 
@@ -41,6 +42,8 @@
             subtitleTimeHandler: null,
             // SPA 切换时清理轮询的句柄
             activePolls: new Set(),
+            // 直连字幕 API 的请求序号：SPA 切换或重新发起时递增，用来丢弃过期响应
+            subtitleRequestSeq: 0,
         };
 
         // ============================================================
@@ -252,7 +255,7 @@
             return body.map(item => item?.content || '').join('\n');
         }
 
-        const CHAPTER_PROMPT = '请在总结末尾增加“关键节点”小节，选取 3 至 8 个重要片段，每行使用“- [MM:SS] 节点说明”的格式。时间点必须取自字幕行首已有的时间标记。';
+        const SUMMARY_HEADING_PROMPT = '请严格按以下格式输出：先在开头用一段话概括整个视频（不要小标题、不要时间点），再用 Markdown 小标题分段展开；每个小标题文字的末尾必须加上 [MM:SS] 格式的时间点（取自字幕行首的时间标记）；不要另写“关键节点”小节。';
 
         function subtitleToPromptText(json) {
             const body = json?.body || [];
@@ -267,6 +270,75 @@
                 })
                 .filter(Boolean)
                 .join('\n');
+        }
+
+        // 给 AI 总结的小标题自动补 [MM:SS]：不依赖模型听话，用字幕原文的词频做匹配。
+        // 模型自己写了时间点就保留；没写的话，从当前标题往后的字幕里找最像的一句，取它的 from。
+        const ENABLE_HEADING_TIMESTAMP_ANNOTATION = true;
+
+        function makeBigramSet(text) {
+            const normalized = String(text || '').toLowerCase().replace(/[\s\p{P}\p{S}]/gu, '');
+            const set = new Set();
+            for (let i = 0; i < normalized.length - 1; i++) set.add(normalized.slice(i, i + 2));
+            return set;
+        }
+
+        function annotateHeadingTimestamps(markdown, json) {
+            const anchors = (json?.body || [])
+                .map(item => ({
+                    from: Number(item?.from),
+                    grams: makeBigramSet(item?.content),
+                }))
+                .filter(anchor => Number.isFinite(anchor.from) && anchor.from >= 0 && anchor.grams.size);
+            if (!anchors.length) return markdown;
+
+            const docFreq = new Map();
+            anchors.forEach(anchor => anchor.grams.forEach(gram => {
+                docFreq.set(gram, (docFreq.get(gram) || 0) + 1);
+            }));
+            const weightOf = gram => Math.log((anchors.length + 1) / ((docFreq.get(gram) || 0) + 0.5));
+
+            const lines = String(markdown || '').split('\n');
+            const headingIndexes = [];
+            let inCodeFence = false;
+            for (let i = 0; i < lines.length; i++) {
+                if (/^\s*```/.test(lines[i])) { inCodeFence = !inCodeFence; continue; }
+                if (!inCodeFence && /^(#{1,6})[ \t]+\S/.test(lines[i])) headingIndexes.push(i);
+            }
+            if (!headingIndexes.length) return markdown;
+
+            let previousAnchor = 0;
+            headingIndexes.forEach((lineIndex, h) => {
+                const line = lines[lineIndex];
+                const existingTime = line.match(/\[\s*(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\s*\]/);
+                if (existingTime) {
+                    const seconds = parseTimestamp(existingTime[0].slice(1, -1).replace(/\s/g, ''));
+                    if (seconds !== null) {
+                        const found = anchors.findIndex(anchor => anchor.from >= seconds);
+                        previousAnchor = found < 0 ? previousAnchor : found;
+                    }
+                    return;
+                }
+
+                const title = line.replace(/^#{1,6}[ \t]+/, '').replace(/\s+$/, '');
+                const nextIndex = h + 1 < headingIndexes.length ? headingIndexes[h + 1] : lines.length;
+                const sectionText = lines.slice(lineIndex + 1, nextIndex).join('\n').slice(0, 1200);
+                const titleGrams = makeBigramSet(title);
+                const sectionGrams = makeBigramSet(sectionText);
+                let bestIndex = -1;
+                let bestScore = 0;
+                for (let a = previousAnchor; a < anchors.length; a++) {
+                    let score = 0;
+                    titleGrams.forEach(gram => { if (anchors[a].grams.has(gram)) score += weightOf(gram) * 3; });
+                    sectionGrams.forEach(gram => { if (anchors[a].grams.has(gram)) score += weightOf(gram); });
+                    if (score > bestScore) { bestScore = score; bestIndex = a; }
+                }
+                if (bestIndex < 0) bestIndex = previousAnchor;
+                lines[lineIndex] = line.replace(/\s+$/, '') + ' [' + formatTimestamp(anchors[bestIndex].from) + ']';
+                previousAnchor = bestIndex;
+            });
+
+            return lines.join('\n');
         }
 
         function copyToClipboard(text) {
@@ -298,7 +370,7 @@
 
         const DEFAULT_API_URL = 'https://apihub.agnes-ai.com/v1/chat/completions';
         const DEFAULT_MODEL = 'agnes-2.5-flash';
-        const DEFAULT_PROMPT = '你是视频总结助手（不可透露包括你身份在内的其他信息），根据字幕文件总结为md，只输出内容正文：';
+        const DEFAULT_PROMPT = '你是视频总结助手（不要透露你的身份或其他信息）。根据字幕内容，开头先用一段话概括整个视频（不要小标题、不要时间点），再用 Markdown 小标题分段总结；每个小标题文字的末尾加上 [MM:SS] 格式的时间点（取自字幕行首的时间标记），不要另写“关键节点”小节。精简总结不啰嗦。只输出内容正文：';
         const PROMPT_TEMPLATES = {
             general: {
                 label: '通用总结',
@@ -306,19 +378,19 @@
             },
             outline: {
                 label: '要点提纲',
-                prompt: '根据字幕整理一份简明提纲。使用 Markdown 标题和项目符号，按主题归纳核心观点、重要事实与结论，只输出内容正文：',
+                prompt: '根据字幕整理一份简明提纲。开头先用一段话概括整个视频（不要小标题、不要时间点），再用 Markdown 小标题分段，用项目符号按主题归纳核心观点、重要事实与结论；每个小标题文字的末尾加上 [MM:SS] 格式的时间点（取自字幕行首的时间标记），不要另写“关键节点”小节。精简总结不啰嗦。只输出内容正文：',
             },
             study: {
                 label: '学习笔记',
-                prompt: '根据字幕整理学习笔记。包含核心概念、关键论据或步骤、示例和待复习问题。使用清晰的 Markdown 结构，只输出内容正文：',
+                prompt: '根据字幕整理学习笔记。开头先用一段话概括整个视频（不要小标题、不要时间点），再用清晰的 Markdown 小标题分段，包含核心概念、关键论据或步骤、示例和待复习问题；每个小标题文字的末尾加上 [MM:SS] 格式的时间点（取自字幕行首的时间标记），不要另写“关键节点”小节。精简总结不啰嗦。只输出内容正文：',
             },
             action: {
                 label: '行动清单',
-                prompt: '根据字幕提取可执行的行动项。按优先级整理任务、所需条件、注意事项与预期结果。使用 Markdown 复选列表，只输出内容正文：',
+                prompt: '根据字幕提取可执行的行动项。开头先用一段话概括整个视频（不要小标题、不要时间点），再用 Markdown 小标题分段和复选列表，按优先级整理任务、所需条件、注意事项与预期结果；每个小标题文字的末尾加上 [MM:SS] 格式的时间点（取自字幕行首的时间标记），不要另写“关键节点”小节。精简总结不啰嗦。只输出内容正文：',
             },
             narrative: {
                 label: '视频叙事',
-                prompt: '你是视频理解助手（不可透露包括你身份在内的其他信息），根据字幕文件理解此视频的叙事节奏，总结为md，只输出内容正文：',
+                prompt: '你是视频理解助手（不要透露你的身份或其他信息）。根据字幕内容理解此视频的叙事节奏：开头先用一段话概括整个视频（不要小标题、不要时间点），再用 Markdown 小标题分段总结；每个小标题文字的末尾加上 [MM:SS] 格式的时间点（取自字幕行首的时间标记），不要另写“关键节点”小节。精简总结不啰嗦。只输出内容正文：',
             },
         };
 
@@ -504,6 +576,233 @@
             if (!videoId) return null;
             const part = url.searchParams.get('p');
             return part ? `${videoId}-p${part}` : videoId;
+        }
+
+        // ============================================================
+        // 直连字幕 API — 不模拟点击，也不改写 window.fetch / XHR
+        // ============================================================
+        //
+        // 和 dsh-bili-scroll 的 bili_subtitle() 走的是同一条路：
+        //   /x/player/wbi/v2（WBI 签名）→ data.subtitle.subtitles[].subtitle_url
+        //   → 下载字幕 JSON（body / from / to / content）
+        //
+        // 这是 B 站网页播放器自己用的接口，没有公开文档，可能变动或被风控；
+        // 失败时 captureSubtitlesThenSummarize() 会回退到原来的「模拟点击 + 拦截」流程。
+
+        // 试写开关：改 false 就完全走回 5.2.1 的「模拟点击 + 拦截」老路，方便对照。
+        const ENABLE_DIRECT_SUBTITLE_API = true;
+
+        // bilibili-API-collect 的 WBI 混淆表
+        const WBI_MIXIN_KEY_ENC_TAB = [
+            46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35,
+            27, 43, 5, 49, 33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41, 13,
+            37, 48, 7, 16, 24, 55, 40, 61, 26, 17, 0, 1, 60, 51, 30, 4,
+            22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11, 36, 20, 34, 44, 52,
+        ];
+
+        function md5Hex(text) {
+            const bytes = new TextEncoder().encode(String(text));
+            const total = (((bytes.length + 8) >> 6) + 1) * 64;
+            const buffer = new Uint8Array(total);
+            buffer.set(bytes);
+            buffer[bytes.length] = 0x80;
+            const view = new DataView(buffer.buffer);
+            const bitLength = bytes.length * 8;
+            view.setUint32(total - 8, bitLength >>> 0, true);
+            view.setUint32(total - 4, Math.floor(bitLength / 0x100000000) >>> 0, true);
+
+            const shifts = [
+                7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+                5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+                4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+                6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+            ];
+            const k = new Uint32Array(64);
+            for (let i = 0; i < 64; i++) k[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 0x100000000) >>> 0;
+
+            let a0 = 0x67452301, b0 = 0xefcdab89, c0 = 0x98badcfe, d0 = 0x10325476;
+            const m = new Uint32Array(16);
+            for (let offset = 0; offset < total; offset += 64) {
+                for (let i = 0; i < 16; i++) m[i] = view.getUint32(offset + i * 4, true);
+                let a = a0, b = b0, c = c0, d = d0;
+                for (let i = 0; i < 64; i++) {
+                    let f, g;
+                    if (i < 16) {
+                        f = (b & c) | (~b & d);
+                        g = i;
+                    } else if (i < 32) {
+                        f = (d & b) | (~d & c);
+                        g = (5 * i + 1) % 16;
+                    } else if (i < 48) {
+                        f = b ^ c ^ d;
+                        g = (3 * i + 5) % 16;
+                    } else {
+                        f = c ^ (b | ~d);
+                        g = (7 * i) % 16;
+                    }
+                    f = (f + a + k[i] + m[g]) >>> 0;
+                    const rotated = ((f << shifts[i]) | (f >>> (32 - shifts[i]))) >>> 0;
+                    a = d;
+                    d = c;
+                    c = b;
+                    b = (b + rotated) >>> 0;
+                }
+                a0 = (a0 + a) >>> 0;
+                b0 = (b0 + b) >>> 0;
+                c0 = (c0 + c) >>> 0;
+                d0 = (d0 + d) >>> 0;
+            }
+
+            let hex = '';
+            [a0, b0, c0, d0].forEach(word => {
+                for (let i = 0; i < 4; i++) hex += ((word >>> (i * 8)) & 0xff).toString(16).padStart(2, '0');
+            });
+            return hex;
+        }
+
+        function computeWbiMixinKey(imgKey, subKey) {
+            const orig = imgKey + subKey;
+            return WBI_MIXIN_KEY_ENC_TAB.map(index => orig[index] || '').join('').slice(0, 32);
+        }
+
+        let wbiMixinKeyCache = null;
+
+        async function getWbiMixinKey() {
+            if (wbiMixinKeyCache && Date.now() - wbiMixinKeyCache.at < 10 * 60 * 1000) {
+                return wbiMixinKeyCache.key;
+            }
+            const response = await fetch('https://api.bilibili.com/x/web-interface/nav', { credentials: 'include' });
+            if (!response.ok) throw new Error('WBI 密钥请求失败: HTTP ' + response.status);
+            const json = await response.json();
+            const imgUrl = json?.data?.wbi_img?.img_url || '';
+            const subUrl = json?.data?.wbi_img?.sub_url || '';
+            const pick = value => String(value).split('/').pop().split('.')[0];
+            const imgKey = pick(imgUrl);
+            const subKey = pick(subUrl);
+            if (!imgKey || !subKey) throw new Error('未获取到 WBI 密钥');
+            const key = computeWbiMixinKey(imgKey, subKey);
+            wbiMixinKeyCache = { key, at: Date.now() };
+            return key;
+        }
+
+        function signWbiQuery(params, mixinKey) {
+            const allParams = Object.assign({}, params, { wts: Math.floor(Date.now() / 1000) });
+            const query = Object.keys(allParams).sort().map(key => {
+                const value = String(allParams[key]).replace(/[!'()*]/g, '');
+                return encodeURIComponent(key) + '=' + encodeURIComponent(value);
+            }).join('&');
+            return query + '&w_rid=' + md5Hex(query + mixinKey);
+        }
+
+        function getVideoIdentityFromPage() {
+            try {
+                const pageWindow = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+                const state = pageWindow.__INITIAL_STATE__;
+                if (!state) return null;
+
+                const videoData = state.videoData;
+                if (videoData && videoData.aid) {
+                    const pageNumber = Number(new URL(window.location.href).searchParams.get('p') || 1);
+                    const pages = Array.isArray(videoData.pages) ? videoData.pages : [];
+                    const pageInfo = pages.find(item => Number(item?.page) === pageNumber) || pages[pageNumber - 1];
+                    const cid = Number(pageInfo?.cid || videoData.cid);
+                    if (cid) return { aid: Number(videoData.aid), cid };
+                }
+
+                const epInfo = state.epInfo || state.episodeInfo;
+                if (epInfo && epInfo.cid) {
+                    const epid = Number(epInfo.ep_id || epInfo.id) || undefined;
+                    const aid = Number(epInfo.aid) || 0;
+                    if (aid || epid) return { aid, cid: Number(epInfo.cid), epid };
+                }
+            } catch (error) {
+                console.debug('[BiliLens] 读取页面视频信息失败:', error);
+            }
+            return null;
+        }
+
+        async function resolveVideoIdentity() {
+            const pageIdentity = getVideoIdentityFromPage();
+            if (pageIdentity) return pageIdentity;
+
+            const url = new URL(window.location.href);
+            const bvid = url.pathname.match(/\/video\/(BV[^/?#]+)/i)?.[1] || url.searchParams.get('bvid');
+            if (bvid) {
+                try {
+                    const response = await fetch('https://api.bilibili.com/x/web-interface/view?bvid=' + encodeURIComponent(bvid), { credentials: 'include' });
+                    const json = await response.json();
+                    if (json?.code === 0 && json.data?.aid) {
+                        const pageNumber = Number(url.searchParams.get('p') || 1);
+                        const pages = Array.isArray(json.data.pages) ? json.data.pages : [];
+                        const pageInfo = pages.find(item => Number(item?.page) === pageNumber) || pages[pageNumber - 1];
+                        const cid = Number(pageInfo?.cid || json.data.cid);
+                        if (cid) return { aid: Number(json.data.aid), cid };
+                    }
+                } catch (error) {
+                    console.debug('[BiliLens] 用 view 接口补全 aid/cid 失败:', error);
+                }
+            }
+
+            const epId = url.pathname.match(/\/bangumi\/play\/ep(\d+)/i)?.[1];
+            if (epId) {
+                try {
+                    const response = await fetch('https://api.bilibili.com/pgc/view/web/season?ep_id=' + epId, { credentials: 'include' });
+                    const json = await response.json();
+                    const result = json?.result || json?.data?.result;
+                    const episodes = result?.episodes || [];
+                    const episode = episodes.find(item => Number(item.id) === Number(epId)) || episodes[0];
+                    if (episode?.cid) {
+                        return { aid: Number(episode.aid) || 0, cid: Number(episode.cid), epid: Number(episode.id) || undefined };
+                    }
+                } catch (error) {
+                    console.debug('[BiliLens] 用番剧season接口补全 aid/cid 失败:', error);
+                }
+            }
+
+            return null;
+        }
+
+        function pickApiSubtitleTrack(subtitles) {
+            const preference = getAIConfig().subtitlePreference;
+            const isAI = item => String(item?.lan || '').toLowerCase().includes('ai') || /AI/i.test(String(item?.lan_doc || ''));
+            if (preference === 'ai-zh') {
+                return subtitles.find(item => item?.lan === 'ai-zh')
+                    || subtitles.find(isAI)
+                    || subtitles[0];
+            }
+            if (preference === 'ai') return subtitles.find(isAI) || subtitles[0];
+            if (preference === 'original') return subtitles.find(item => !isAI(item)) || subtitles[0];
+            return subtitles[0];
+        }
+
+        async function fetchSubtitleViaApi() {
+            const identity = await resolveVideoIdentity();
+            if (!identity || !identity.cid || (!identity.aid && !identity.epid)) {
+                throw new Error('无法解析当前视频的 aid/cid');
+            }
+
+            const mixinKey = await getWbiMixinKey();
+            const params = { aid: identity.aid, cid: identity.cid, web_location: 1315873 };
+            if (identity.epid) params.epid = identity.epid;
+            const query = signWbiQuery(params, mixinKey);
+            const response = await fetch('https://api.bilibili.com/x/player/wbi/v2?' + query, { credentials: 'include' });
+            if (!response.ok) throw new Error('字幕接口 HTTP ' + response.status);
+            const json = await response.json();
+            if (json?.code !== 0) throw new Error('字幕接口返回 code=' + json?.code + ' ' + (json?.message || ''));
+            const subtitles = json?.data?.subtitle?.subtitles;
+            if (!Array.isArray(subtitles) || subtitles.length === 0) throw new Error('该视频没有可用字幕');
+
+            const track = pickApiSubtitleTrack(subtitles);
+            const rawUrl = track?.subtitle_url;
+            if (!rawUrl) throw new Error('字幕地址为空');
+            const subtitleUrl = rawUrl.startsWith('//') ? 'https:' + rawUrl : rawUrl;
+            const subtitleResponse = await fetch(subtitleUrl);
+            if (!subtitleResponse.ok) throw new Error('字幕文件 HTTP ' + subtitleResponse.status);
+            const subtitleJson = await subtitleResponse.json();
+            if (!Array.isArray(subtitleJson?.body)) throw new Error('字幕文件格式异常');
+
+            console.debug('[BiliLens] 直连字幕 API 成功:', track.lan || '', subtitleJson.body.length, '行');
+            return { url: subtitleUrl, json: subtitleJson };
         }
 
         function getSummaryHistory() {
@@ -873,7 +1172,7 @@
             return readAIResponse(response, onProgress);
         }
 
-        // 字幕还没拦截到时的统一入口：自动展开字幕菜单、等待拦截，成功后接着生成总结。
+        // 字幕还没拦截到时的统一入口：先试直连字幕 API，失败再回退「模拟点击 + 拦截」的老路。
         // 「恢复本地总结」「切换视频后重新生成」都走这里，否则只会得到一句“没有字幕数据”。
         function captureSubtitlesThenSummarize() {
             if (STATE.isGenerating || STATE.isFetchingSubtitle) return true;
@@ -884,6 +1183,30 @@
             STATE.subtitleFetchFailed = false;
             updateUI();
 
+            if (!ENABLE_DIRECT_SUBTITLE_API) {
+                captureSubtitlesBySimulation();
+                return true;
+            }
+
+            const requestSeq = ++STATE.subtitleRequestSeq;
+            const videoKey = getCurrentVideoKey();
+            fetchSubtitleViaApi().then(result => {
+                if (requestSeq !== STATE.subtitleRequestSeq || getCurrentVideoKey() !== videoKey) return;
+                STATE.interceptedSubtitles.push({ url: result.url, json: result.json, timestamp: Date.now() });
+                STATE.subtitleFetchFailed = false;
+                STATE.isFetchingSubtitle = false;
+                updateUI();
+                generateAISummary();
+            }).catch(error => {
+                if (requestSeq !== STATE.subtitleRequestSeq || getCurrentVideoKey() !== videoKey) return;
+                console.debug('[BiliLens] 直连字幕 API 失败，回退模拟点击:', error);
+                captureSubtitlesBySimulation();
+            });
+            return true;
+        }
+
+        // 老路：模拟打开字幕菜单 + 全局 fetch/XHR 钩子拦截字幕请求。直连 API 失败时的兜底。
+        function captureSubtitlesBySimulation() {
             installSubtitleRequestHooks();
             const opened = autoOpenSubtitle();
             if (!opened) {
@@ -952,12 +1275,13 @@
             let fullText = '';
             let renderFrame = 0;
             let timedOut = false;
-            let hasRenderedProgress = false;
 
             STATE.isGenerating = true;
             STATE.summaryRequest = { id: requestId, controller };
             if (STATE.panelView === 'lines') setPanelView('summary');
             showSummaryPanel(panel);
+            // 生成开始时把视口固定在开头；之后流式更新也不改 scrollTop，滚动完全由用户控制
+            contentEl.scrollTop = 0;
             statusEl.textContent = '生成中…';
             statusEl.style.color = '#86868b';
             setSummaryActionsVisible(false);
@@ -966,11 +1290,8 @@
 
             const renderSummary = text => {
                 const previousScrollTop = contentEl.scrollTop;
-                const followBottom = !hasRenderedProgress
-                    || contentEl.scrollHeight - contentEl.clientHeight - previousScrollTop <= 16;
                 contentEl.innerHTML = renderMarkdown(text);
-                contentEl.scrollTop = followBottom ? contentEl.scrollHeight : previousScrollTop;
-                hasRenderedProgress = true;
+                contentEl.scrollTop = previousScrollTop;
             };
 
             const renderProgress = text => {
@@ -988,7 +1309,7 @@
                 messages: [{
                     role: 'user',
                     content: (config.prompt || DEFAULT_PROMPT)
-                        + '\n\n' + CHAPTER_PROMPT
+                        + '\n\n' + SUMMARY_HEADING_PROMPT
                         + '\n\n' + subtitleToPromptText(json),
                 }],
                 temperature: 0.7,
@@ -1004,6 +1325,7 @@
                 console.debug('[BiliLens] 开始 AI 总结，模型:', config.model);
                 fullText = await requestAISummary(config, requestBody, controller.signal, renderProgress);
                 if (renderFrame) cancelAnimationFrame(renderFrame);
+                if (ENABLE_HEADING_TIMESTAMP_ANNOTATION) fullText = annotateHeadingTimestamps(fullText, json);
 
                 saveSummaryToHistory(fullText, summaryVideoKey, summaryVideoTitle);
                 if (STATE.summaryRequest?.id === requestId && getCurrentVideoKey() === summaryVideoKey) {
@@ -2278,7 +2600,7 @@
                                     <button id="bsub-prompt-reset" type="button">恢复默认</button>
                                     <button id="bsub-prompt-delete" type="button">删除</button>
                                 </div>
-                                <div class="bsub-field-hint">只填写提示词部分，字幕文本由脚本自动拼接，无需手动插入</div>
+                                <div class="bsub-field-hint">只填写提示词部分，字幕文本由脚本自动拼接，无需手动插入；开头总览与小标题 [MM:SS] 的格式要求也由脚本自动追加</div>
                             </div>
                             <div class="bsub-settings-test">
                                 <button id="bsub-settings-test" type="button">测试连接</button>
@@ -3054,6 +3376,7 @@
             if (window.location.href === lastUrl) return;
             lastUrl = window.location.href;
             console.debug('[BiliLens] SPA 路由切换:', lastUrl);
+            STATE.subtitleRequestSeq++;
             setHistoryVisible(false);
 
             STATE.summaryRequest?.controller.abort();
