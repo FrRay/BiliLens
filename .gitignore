@@ -7,3 +7,4 @@ desktop.ini
 *.swp
 *.swo
 *~
+node_modules/

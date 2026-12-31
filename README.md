@@ -8,7 +8,7 @@
     <a href="#常见问题">常见问题</a>
   </p>
 
-  <img alt="Version" src="https://img.shields.io/badge/version-5.5.2-00AEEC?style=flat-square">
+  <img alt="Version" src="https://img.shields.io/badge/version-5.6.4-00AEEC?style=flat-square">
   <img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-7C3AED?style=flat-square">
   <img alt="Platform" src="https://img.shields.io/badge/platform-Bilibili-FB7299?style=flat-square">
 
@@ -19,7 +19,7 @@
 <table>
   <tr>
     <td width="33%" align="center"><strong>打开视频</strong><br>进入 B 站视频播放页。</td>
-    <td width="33%" align="center"><strong>生成总结</strong><br>点击工具栏中的「AI 总结」图标。</td>
+    <td width="33%" align="center"><strong>生成总结</strong><br>点击视频工具栏中的「AI 总结」。</td>
     <td width="33%" align="center"><strong>保存结果</strong><br>复制总结内容并纳入个人笔记。</td>
   </tr>
 </table>
@@ -36,6 +36,15 @@ BiliLens 是面向 B 站播放页的用户脚本，为具有可用字幕的视�
 
 > [!NOTE]
 > 字幕是生成总结的基础。视频未提供可用字幕时，面板将显示“暂无字幕”。
+
+## 5.6.4 更新说明
+
+- 「AI 总结」与视频下方的右侧工具栏对齐，独立挂载，避免干扰推荐封面、头像和评论区加载。首次点击或按 `Alt + Shift + A` 时才创建面板并读取历史。
+- 播放器未显示字幕按钮时，入口变淡并提示「无字幕」。判断时不会下载字幕，仍可打开历史或点击「重新生成」手动获取字幕。
+- 获取字幕或生成总结时，点击右上角的红色方块即可停止。中断的内容留在当前面板，可以复制、导出，也可以点「丢弃草稿」恢复上次保存的总结。离开视频后草稿会丢弃。
+- 流式输出时逐段追加文本，结束后统一渲染 Markdown 和可跳转的时间点。复制、导出和清空移到面板底部。
+- 切换视频或分 P 时取消旧请求。首页和 `?p=1` 共用历史记录。从历史打开总结后，点「字幕」可单独加载逐句字幕，不调用模型。
+- 设置里的提示词改动统一在保存时生效。已保存的密钥不再回填到输入框，地址相同时留空即可沿用。更换 API 地址需重新输入密钥或勾选「清除已存密钥」。
 
 ## 5.5.2 更新公告
 
@@ -147,11 +156,11 @@ BiliLens 是面向 B 站播放页的用户脚本，为具有可用字幕的视�
 4. 刷新一个 B 站视频播放页。
 
 > [!TIP]
-> 支持 B 站视频与番剧播放页。安装后，可在视频下方右侧工具栏找到「AI 总结」。
+> 支持 B 站视频与番剧播放页。页面加载完成后，可在视频下方工具栏右侧找到「AI 总结」。
 
 ## 配置 Agnes API
 
-首次点击「AI 总结」时，脚本会打开设置窗口。推荐使用以下配置：
+首次点击「AI 总结」时，脚本会打开设置窗口。填写后点「保存并生成」即可开始。推荐使用以下配置：
 
 | 设置项 | 推荐填写内容 |
 | --- | --- |
@@ -179,7 +188,7 @@ Agnes 提供免费的默认访问额度，单次视频总结通常对应一次�
 ## 使用方法
 
 1. 打开一个 B 站视频。
-2. 点击下方工具栏的「AI 总结」。
+2. 点击视频下方工具栏右侧的「AI 总结」。
 3. 等待生成总结。
 4. 阅读结果。
 5. 点击“字幕 xx 行”可复制原始字幕文本。
@@ -198,7 +207,7 @@ Agnes 提供免费的默认访问额度，单次视频总结通常对应一次�
 | 快捷键 | 操作 |
 | --- | --- |
 | `Alt + Shift + A` | 打开或触发「AI 总结」。 |
-| `Esc` | 收起已打开的总结面板。 |
+| `Esc` | 先取消打开的设置窗口，或收起总结面板。 |
 
 <details>
   <summary><strong>提示词示例</strong></summary>
@@ -262,6 +271,24 @@ Agnes 提供免费的默认访问额度，单次视频总结通常对应一次�
 </details>
 
 ## 开发与反馈
+
+源码位于 [src](./src/)，浏览器安装文件是仓库根目录的 [bili-lens.user.js](./bili-lens.user.js)。构建使用 Node.js 18 或更高版本和 npm。首次进入仓库运行以下命令。
+
+```sh
+npm ci
+npm run build
+```
+
+修改源码后重新运行 `npm run build`，将生成的单文件替换到脚本管理器。提交代码时一并提交生成文件。esbuild 只在构建时使用。
+
+| 修改内容 | 入口 |
+| --- | --- |
+| 初始化、任务取消、保存结果 | [main.js](./src/main.js) |
+| 视频及分 P 识别、字幕选择和播放器回退 | [video.js](./src/video.js)、[subtitles.js](./src/subtitles.js)、[player-fallback.js](./src/player-fallback.js) |
+| 模型请求、SSE 与 JSON 响应 | [chat.js](./src/chat.js) |
+| 字幕时间点、Markdown 和播放跟随 | [transcript.js](./src/transcript.js)、[markdown.js](./src/markdown.js)、[player.js](./src/player.js) |
+| 配置、提示词草稿、历史 | [config.js](./src/config.js)、[settings.js](./src/settings.js)、[history.js](./src/history.js) |
+| 面板结构、样式与拖动 | [panel.html](./src/panel.html)、[panel.css](./src/panel.css)、[panel.js](./src/panel.js) |
 
 欢迎通过 [GitHub 仓库](https://github.com/FrRay/BiliLens) 提交问题、建议或改进。
 

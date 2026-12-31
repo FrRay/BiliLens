@@ -1,0 +1,120 @@
+<!-- 总结面板 -->
+<div id="bsub-panel">
+    <button class="bsub-resize bsub-resize-left" data-edge="left" type="button" title="拖动调整宽度" aria-label="调整左边缘，使用左右方向键"></button>
+    <button class="bsub-resize bsub-resize-right" data-edge="right" type="button" title="拖动调整宽度" aria-label="调整右边缘，使用左右方向键"></button>
+    <button class="bsub-resize bsub-resize-top" data-edge="top" type="button" title="拖动调整高度" aria-label="调整上边缘，使用上下方向键"></button>
+    <button class="bsub-resize bsub-resize-bottom" data-edge="bottom" type="button" title="拖动调整高度" aria-label="调整下边缘，使用上下方向键"></button>
+    <div id="bsub-bar">
+        <div id="bsub-bar-info">
+            <button id="bsub-history-btn" type="button" title="历史记录" aria-label="历史记录" aria-expanded="false" aria-controls="bsub-history">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/></svg>
+            </button>
+            <button type="button" id="bsub-line-count">—</button>
+            <span class="dot-sep"></span>
+            <span id="bsub-status-text" role="status">就绪</span>
+        </div>
+        <div id="bsub-bar-actions">
+            <button type="button" id="bsub-subtitles-btn" title="字幕" aria-label="字幕" aria-pressed="false">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="3" y="5" width="18" height="14" rx="2"></rect>
+                    <path d="M7 10h10M7 14h6"></path>
+                </svg>
+            </button>
+            <button type="button" id="bsub-refresh" title="重新生成" aria-label="重新生成">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M23 4v6h-6"></path>
+                    <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+                </svg>
+            </button>
+            <button type="button" id="bsub-gear" title="设置" aria-label="设置">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <circle cx="12" cy="12" r="3"></circle>
+                    <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+                </svg>
+            </button>
+            <button type="button" id="bsub-close" title="收起" aria-label="收起">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
+                    <line x1="5" y1="12" x2="19" y2="12"></line>
+                </svg>
+            </button>
+        </div>
+    </div>
+    <div id="bsub-content"></div>
+    <div id="bsub-lines" aria-label="字幕列表">
+        <div id="bsub-lines-head">
+            <span id="bsub-lines-count">字幕</span>
+            <button id="bsub-lines-follow" type="button" aria-pressed="true">自动滚动</button>
+        </div>
+        <div id="bsub-lines-list"></div>
+    </div>
+    <div id="bsub-actions" hidden>
+        <button id="bsub-copy-btn">复制</button>
+        <button id="bsub-download-btn">导出</button>
+        <button id="bsub-clear-btn" title="清空本视频总结">清空</button>
+    </div>
+    <div id="bsub-history" aria-label="历史记录"></div>
+</div>
+
+<!-- 设置弹窗 -->
+<div id="bsub-settings-overlay">
+    <div id="bsub-settings-dialog" role="dialog" aria-modal="true" aria-label="设置">
+        <div class="bsub-settings-title">设置</div>
+        <div class="bsub-settings-desc">生成时会将视频字幕和提示词发送至下方模型服务</div>
+        <div class="bsub-settings-body">
+            <div class="bsub-field">
+                <label class="bsub-field-label" for="bsub-ai-url">API 地址</label>
+                <input type="text" id="bsub-ai-url" placeholder="https://apihub.agnes-ai.com/v1/chat/completions" />
+                <div class="bsub-field-hint">默认 Agnes，兼容 OpenAI 格式（地址以 /chat/completions 结尾）</div>
+            </div>
+            <div class="bsub-field">
+                <label class="bsub-field-label" for="bsub-ai-key">API 密钥</label>
+                <input type="password" id="bsub-ai-key" autocomplete="new-password" placeholder="sk-..." />
+                <label class="bsub-field-hint" hidden><input type="checkbox" id="bsub-forget-key" /> 清除已存密钥</label>
+                <div class="bsub-field-hint">密钥保存在脚本管理器中。更换服务地址后请重新填写。</div>
+            </div>
+            <div class="bsub-field">
+                <label class="bsub-field-label" for="bsub-ai-model">模型名称</label>
+                <input type="text" id="bsub-ai-model" placeholder="agnes-2.5-flash" />
+                <div class="bsub-field-hint">默认 agnes-2.5-flash，可填写其他兼容模型</div>
+            </div>
+            <div class="bsub-field">
+                <label class="bsub-field-label" for="bsub-subtitle-preference">字幕偏好</label>
+                <select id="bsub-subtitle-preference">
+                    <option value="ai-zh">AI 中文字幕</option>
+                    <option value="ai">任意 AI 字幕</option>
+                    <option value="original">原始字幕</option>
+                    <option value="any">任意字幕</option>
+                </select>
+                <div class="bsub-field-hint">没有首选字幕时，自动使用其他可用字幕</div>
+            </div>
+            <div class="bsub-field">
+                <label class="bsub-field-label" for="bsub-bg-mode">界面背景</label>
+                <select id="bsub-bg-mode">
+                    <option value="blur">高斯模糊</option>
+                    <option value="eco">节能（无模糊，默认）</option>
+                </select>
+                <div class="bsub-field-hint">默认节能：关闭背景模糊以省性能，改用不透明的浅灰白底；需要毛玻璃可切回高斯模糊</div>
+            </div>
+            <div class="bsub-field">
+                <label class="bsub-field-label" for="bsub-prompt-template">总结提示词</label>
+                <select id="bsub-prompt-template"></select>
+                <div class="bsub-field-hint">内置模板可修改后保存，也可另存为自定义提示词</div>
+                <textarea id="bsub-ai-prompt" maxlength="4000" rows="4" placeholder="输入总结提示词（字幕内容会自动追加）"></textarea>
+                <div class="bsub-prompt-tools">
+                    <button id="bsub-prompt-save-as" type="button">另存为</button>
+                    <button id="bsub-prompt-reset" type="button">恢复默认</button>
+                    <button id="bsub-prompt-delete" type="button">删除</button>
+                </div>
+                <div class="bsub-field-hint">只需填写提示词，字幕文本和格式要求会自动追加</div>
+            </div>
+            <div class="bsub-settings-test">
+                <button id="bsub-settings-test" type="button">测试连接</button>
+                <span id="bsub-settings-test-result"></span>
+            </div>
+            <div class="bsub-settings-actions">
+                <button id="bsub-settings-cancel">取消</button>
+                <button id="bsub-settings-save">保存</button>
+            </div>
+        </div>
+    </div>
+</div>
